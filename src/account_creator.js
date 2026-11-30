@@ -306,7 +306,7 @@ async function readRC(page, username, timeout = 25000) {
 
 // ════════════════════════════════════════════════════════════════════
 async function main() {
-  const username = buildUsername();
+  let username = buildUsername();
   console.log(`\n🚀 Galaxy Account Creator`);
   console.log(`   Username: "${username}"\n`);
 
