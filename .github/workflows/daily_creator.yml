@@ -1,8 +1,12 @@
 name: Daily Account Creator
 
+concurrency:
+  group: account-creator
+  cancel-in-progress: true
+
 on:
   schedule:
-    - cron: '0 3,15 * * *'
+    - cron: '0 3 * * *' # Exactly once a day at 8:30 AM IST (03:00 UTC)
   workflow_dispatch:
 
 jobs:
