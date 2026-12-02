@@ -1,5 +1,5 @@
 {
-  "enabled": true,
-  "intervalHours": 1,
-  "lastRun": 1796228151730
+  "enabled": false,
+  "intervalHours": 6,
+  "lastRun": 0
 }
