@@ -94,62 +94,79 @@ async function shot(page, name) {
 
 async function login(page) {
   console.log('🔐 Logging in...');
-  await page.goto('https://galaxy.mobstudio.ru/web/', { waitUntil: 'networkidle', timeout: 60000 })
-    .catch(e => console.log('  (goto warning)', e.message));
-  await sleep(4000);
+  let lastErr = null;
 
-  const alreadyLoggedIn = await page.evaluate(() => !!document.querySelector('.mdc-drawer__content'));
-  if (alreadyLoggedIn) { console.log('✅ Already logged in'); return; }
+  for (let loginAttempt = 1; loginAttempt <= 3; loginAttempt++) {
+    try {
+      await page.goto('https://galaxy.mobstudio.ru/web/', { waitUntil: 'domcontentloaded', timeout: 45000 })
+        .catch(e => console.log('  (goto warning)', e.message));
+      await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+      await page.locator('.mdc-drawer__content, a.mdc-button').first()
+        .waitFor({ state: 'attached', timeout: 15000 }).catch(() => {});
+      await sleep(2000);
 
-  // 1. Accept cookie banner (if present)
-  await page.locator('a.mdc-button', { hasText: /^\s*accept\s*$/i }).first()
-    .click({ timeout: 4000 }).catch(() => {});
-  await sleep(1500);
+      const alreadyLoggedIn = (await page.locator('.mdc-drawer__content').count().catch(() => 0)) > 0;
+      if (alreadyLoggedIn) { console.log('✅ Already logged in'); return; }
 
-  // 2. Click "I have an account" (real click) and wait for the dialog input
-  let input = null;
-  for (let attempt = 1; attempt <= 3 && !input; attempt++) {
-    console.log(`  👉 Clicking "I have an account" (attempt ${attempt})...`);
-    await page.locator('a.mdc-button', { hasText: /have an account/i }).first()
-      .click({ timeout: 8000 }).catch(e => console.log('  click warn:', e.message));
-    input = await page.waitForSelector('input', { state: 'visible', timeout: 6000 }).catch(() => null);
+      // 1. Accept cookie banner (if present)
+      await page.locator('a.mdc-button', { hasText: /^\s*accept\s*$/i }).first()
+        .click({ timeout: 6000 }).catch(() => {});
+      await sleep(1500);
+
+      // 2. Click "I have an account" (real click) and wait for the dialog input
+      let input = null;
+      for (let attempt = 1; attempt <= 3 && !input; attempt++) {
+        console.log(`  👉 Clicking "I have an account" (attempt ${attempt})...`);
+        await page.locator('a.mdc-button', { hasText: /have an account/i }).first()
+          .click({ timeout: 8000 }).catch(e => console.log('  click warn:', e.message));
+        input = await page.waitForSelector('input', { state: 'visible', timeout: 6000 }).catch(() => null);
+      }
+      if (!input) {
+        await shot(page, 'screenshot');
+        throw new Error('Recovery code input not found');
+      }
+
+      // 3. Fill recovery code (nativeSetter keeps Vue reactive)
+      console.log('  👉 Filling recovery code...');
+      await page.evaluate((code) => {
+        const inp = Array.from(document.querySelectorAll('input')).find(i => i.offsetParent !== null);
+        if (!inp) throw new Error('Visible recovery code input not found');
+        inp.focus();
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, code);
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      }, RECOVERY_CODE);
+      await sleep(1000);
+
+      // 4. Accept
+      console.log('  👉 Clicking Accept...');
+      const acceptBtn = page.locator('[data-mdc-dialog-action="accept"]').first();
+      await acceptBtn.click({ timeout: 6000 }).catch(async () => {
+        await page.evaluate(() => {
+          const b = document.querySelector('[data-mdc-dialog-action="accept"]');
+          if (b) b.click();
+        }).catch(() => {});
+      });
+
+      // 5. Wait for the logged-in drawer to show up
+      const ok = await page.waitForSelector('.mdc-drawer__content', { timeout: 25000 }).catch(() => null);
+      await sleep(2000);
+      await page.evaluate(() => {
+        document.querySelectorAll('.mdc-dialog__scrim').forEach(el => { el.style.display = 'none'; el.style.pointerEvents = 'none'; });
+        document.querySelectorAll('.mdc-dialog').forEach(el => { el.classList.remove('mdc-dialog--open'); el.style.display = 'none'; });
+      }).catch(() => {});
+      if (!ok) { await shot(page, 'screenshot'); throw new Error('Login did not complete (no drawer)'); }
+      console.log('✅ Login complete');
+      return;
+    } catch (e) {
+      lastErr = e;
+      console.log(`  ⚠️ Login attempt ${loginAttempt}/3 failed: ${e.message}`);
+      await sleep(3000);
+    }
   }
-  if (!input) {
-    await shot(page, 'screenshot');
-    throw new Error('Recovery code input not found');
-  }
 
-  // 3. Fill recovery code (nativeSetter keeps Vue reactive)
-  console.log('  👉 Filling recovery code...');
-  await page.evaluate((code) => {
-    const inp = Array.from(document.querySelectorAll('input')).find(i => i.offsetParent !== null);
-    inp.focus();
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(inp, code);
-    inp.dispatchEvent(new Event('input', { bubbles: true }));
-    inp.dispatchEvent(new Event('change', { bubbles: true }));
-  }, RECOVERY_CODE);
-  await sleep(1000);
-
-  // 4. Accept
-  console.log('  👉 Clicking Accept...');
-  const acceptBtn = page.locator('[data-mdc-dialog-action="accept"]').first();
-  await acceptBtn.click({ timeout: 6000 }).catch(async () => {
-    await page.evaluate(() => {
-      const b = document.querySelector('[data-mdc-dialog-action="accept"]');
-      if (b) b.click();
-    });
-  });
-
-  // 5. Wait for the logged-in drawer to show up
-  const ok = await page.waitForSelector('.mdc-drawer__content', { timeout: 25000 }).catch(() => null);
-  await sleep(2000);
-  await page.evaluate(() => {
-    document.querySelectorAll('.mdc-dialog__scrim').forEach(el => { el.style.display = 'none'; el.style.pointerEvents = 'none'; });
-    document.querySelectorAll('.mdc-dialog').forEach(el => { el.classList.remove('mdc-dialog--open'); el.style.display = 'none'; });
-  });
-  if (!ok) { await shot(page, 'screenshot'); throw new Error('Login did not complete (no drawer)'); }
-  console.log('✅ Login complete');
+  throw lastErr || new Error('Login failed after 3 attempts');
 }
 
 // ─── SEARCH USER ──────────────────────────────────────────────
@@ -221,7 +238,7 @@ async function searchUser(page, username) {
     inp.dispatchEvent(new KeyboardEvent('keydown', opts));
     inp.dispatchEvent(new KeyboardEvent('keypress', opts));
     inp.dispatchEvent(new KeyboardEvent('keyup', opts));
-  });
+  }).catch(e => console.log('  (search enter eval warn)', e.message));
 
   console.log(`  ✅ Typed "${username}", waiting for results...`);
   await sleep(5000);
