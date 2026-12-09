@@ -25,6 +25,10 @@ on:
         description: 'Usernames (comma-separated). Leave blank to check all permanent accounts.'
         required: false
         default: ''
+      list:
+        description: 'List ID (blank = default accounts.txt, 1 = accounts1.txt, 2 = accounts2.txt)'
+        required: false
+        default: ''
 
 jobs:
   check-inventory:
@@ -53,14 +57,15 @@ jobs:
         env:
           ACTION: ${{ github.event.inputs.action }}
           USERS_INPUT: ${{ github.event.inputs.users }}
+          LIST: ${{ github.event.inputs.list }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
           node src/manage_accounts.js
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add accounts.txt
-          git diff --staged --quiet || (git commit -m "Update permanent accounts: ${{ github.event.inputs.users }}" && git push)
+          git add accounts*.txt
+          git diff --staged --quiet || (git commit -m "Update accounts list (${{ github.event.inputs.list || 'default' }}): ${{ github.event.inputs.users }}" && git push)
 
       - name: Install Playwright browser
         if: ${{ github.event_name == 'schedule' || github.event.inputs.action == 'Run Spectator Check' || github.event.inputs.action == 'Run Half Batch Check' || github.event.inputs.action == '' }}
@@ -73,12 +78,13 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           USERS: ${{ github.event.inputs.users }}
           ACTION: ${{ github.event.inputs.action }}
+          LIST: ${{ github.event.inputs.list }}
         run: |
           node src/checker.js
           if [ "${{ github.event_name }}" = "schedule" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add schedule.json
+            git add schedule*.json
             git diff --staged --quiet || (git commit -m "Update schedule lastRun timestamp" && git push)
           fi
 
