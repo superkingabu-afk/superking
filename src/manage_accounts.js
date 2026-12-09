@@ -2,8 +2,16 @@ const fs = require('fs');
 const path = require('path');
 
 const action = process.env.ACTION || '';
-const usersInput = process.env.USERS_INPUT || '';
-const rawList = (process.env.LIST || '').trim().toLowerCase().replace(/^check/, '');
+let rawUsersInput = process.env.USERS_INPUT || '';
+let rawList = (process.env.LIST || '').trim().toLowerCase().replace(/^check/, '');
+if (!rawList) {
+  const inlineListMatch = rawUsersInput.match(/(?:^|\s)check(\d+)(?=\s|$)/i);
+  if (inlineListMatch) {
+    rawList = inlineListMatch[1];
+    rawUsersInput = rawUsersInput.replace(/(?:^|\s)check\d+(?=\s|$)/ig, ' ').trim();
+  }
+}
+const usersInput = rawUsersInput;
 const listId = (rawList && rawList !== '0' && rawList !== 'default') ? rawList.replace(/[^a-z0-9_-]/g, '') : '';
 const listLabel = listId ? `List ${listId} (check${listId})` : 'Permanent List';
 const accountsFileName = listId ? `accounts${listId}.txt` : 'accounts.txt';
