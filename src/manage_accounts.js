@@ -3,6 +3,10 @@ const path = require('path');
 
 const action = process.env.ACTION || '';
 const usersInput = process.env.USERS_INPUT || '';
+const rawList = (process.env.LIST || '').trim().toLowerCase().replace(/^check/, '');
+const listId = (rawList && rawList !== '0' && rawList !== 'default') ? rawList.replace(/[^a-z0-9_-]/g, '') : '';
+const listLabel = listId ? `List ${listId} (check${listId})` : 'Permanent List';
+const accountsFileName = listId ? `accounts${listId}.txt` : 'accounts.txt';
 const TG_TOKEN   = process.env.TG_TOKEN   || '8794354513:AAHKXWAM9K_xPE6i4z25LLyrinKx9t4v4ho';
 const TG_CHAT_ID = process.env.TG_CHAT_ID || '1548646919';
 
@@ -21,7 +25,7 @@ async function sendTelegram(text) {
 }
 
 async function main() {
-  const accountsFile = path.join(__dirname, '..', 'accounts.txt');
+  const accountsFile = path.join(__dirname, '..', accountsFileName);
   let current = [];
   if (fs.existsSync(accountsFile)) {
     current = fs.readFileSync(accountsFile, 'utf8')
@@ -34,7 +38,7 @@ async function main() {
 
   if (inputList.length === 0) {
     console.log('⚠️ No usernames provided to add or remove.');
-    await sendTelegram('⚠️ *Permanent List Not Modified*: No usernames were entered in the input box.');
+    await sendTelegram(`⚠️ *${listLabel} Not Modified*: No usernames were provided.`);
     return;
   }
 
@@ -46,13 +50,13 @@ async function main() {
         added.push(u);
       }
     }
-    fs.writeFileSync(accountsFile, current.join('\n') + '\n', 'utf8');
-    console.log(`✅ Added: ${added.join(', ')}`);
-    console.log(`📋 Total: ${current.join(', ')}`);
+    fs.writeFileSync(accountsFile, current.length ? current.join('\n') + '\n' : '', 'utf8');
+    console.log(`✅ [${listLabel}] Added: ${added.join(', ')}`);
+    console.log(`📋 [${listLabel}] Total: ${current.join(', ')}`);
 
     const msg = added.length > 0
-      ? `✅ *Permanent Accounts Updated*\n➕ *Added:* \`${added.join(', ')}\`\n\n📋 *Total Accounts (${current.length}):*\n\`${current.join(', ')}\``
-      : `ℹ️ *No Changes Made*: \`${inputList.join(', ')}\` is already in your permanent list.\n\n📋 *Current Accounts (${current.length}):*\n\`${current.join(', ')}\``;
+      ? `✅ *${listLabel} Updated*\n➕ *Added:* \`${added.join(', ')}\`\n\n📋 *Total Accounts (${current.length}):*\n\`${current.join(', ')}\``
+      : `ℹ️ *No Changes Made (${listLabel})*: \`${inputList.join(', ')}\` is already in this list.\n\n📋 *Current Accounts (${current.length}):*\n\`${current.join(', ')}\``;
     await sendTelegram(msg);
 
   } else if (action.includes('Remove')) {
@@ -62,13 +66,14 @@ async function main() {
       if (match) removed.push(c);
       return !match;
     });
-    fs.writeFileSync(accountsFile, current.join('\n') + '\n', 'utf8');
-    console.log(`🗑️ Removed: ${removed.join(', ')}`);
-    console.log(`📋 Total: ${current.join(', ')}`);
+    fs.writeFileSync(accountsFile, current.length ? current.join('\n') + '\n' : '', 'utf8');
+    console.log(`🗑️ [${listLabel}] Removed: ${removed.join(', ')}`);
+    console.log(`📋 [${listLabel}] Total: ${current.join(', ')}`);
 
+    const listDisplay = current.length ? `\`${current.join(', ')}\`` : '_empty_';
     const msg = removed.length > 0
-      ? `🗑️ *Permanent Accounts Updated*\n➖ *Removed:* \`${removed.join(', ')}\`\n\n📋 *Remaining Accounts (${current.length}):*\n\`${current.join(', ')}\``
-      : `ℹ️ *No Changes Made*: \`${inputList.join(', ')}\` was not found in your permanent list.\n\n📋 *Current Accounts (${current.length}):*\n\`${current.join(', ')}\``;
+      ? `🗑️ *${listLabel} Updated*\n➖ *Removed:* \`${removed.join(', ')}\`\n\n📋 *Remaining Accounts (${current.length}):*\n${listDisplay}`
+      : `ℹ️ *No Changes Made (${listLabel})*: \`${inputList.join(', ')}\` was not found in this list.\n\n📋 *Current Accounts (${current.length}):*\n${listDisplay}`;
     await sendTelegram(msg);
   }
 }
