@@ -181,8 +181,42 @@ async function login(page) {
         }).catch(() => {});
       });
 
-      // 5. Wait for the logged-in drawer to show up
-      const ok = await page.waitForSelector('.mdc-drawer__content', { timeout: 35000 }).catch(() => null);
+      // 5. Wait for the logged-in drawer (and auto-join a planet if character is off-planet)
+      let ok = false;
+      let planetAttempt = 0;
+      let lastPlanetClick = 0;
+      const waitDeadline = Date.now() + 45000;
+      while (Date.now() < waitDeadline) {
+        if (await isLoggedIn()) { ok = true; break; }
+
+        // If off-planet ("Select Planet"), click an open planet from the channels list
+        if (Date.now() - lastPlanetClick > 5000 && planetAttempt < 6) {
+          for (const f of page.frames()) {
+            const clickedPlanet = await f.evaluate((idx) => {
+              const items = Array.from(document.querySelectorAll('.channels_list__item__inner.gc-action, .channels_list__item__inner'));
+              if (items.length === 0) return null;
+              const target = items[idx % items.length];
+              if (!target) return null;
+              const nameEl = target.querySelector('.channels_list__item__inner__data__name');
+              const label = nameEl ? nameEl.textContent.trim() : target.textContent.trim().slice(0, 30);
+              ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(evt => {
+                target.dispatchEvent(new MouseEvent(evt, { bubbles: true, cancelable: true }));
+              });
+              if (target.click) target.click();
+              return label;
+            }, planetAttempt).catch(() => null);
+
+            if (clickedPlanet) {
+              console.log(`  🪐 Off-planet detected — joining planet "${clickedPlanet}" (try ${planetAttempt + 1})...`);
+              planetAttempt++;
+              lastPlanetClick = Date.now();
+              break;
+            }
+          }
+        }
+        await sleep(1000);
+      }
+
       await sleep(2000);
       await page.evaluate(() => {
         document.querySelectorAll('.mdc-dialog__scrim').forEach(el => { el.style.display = 'none'; el.style.pointerEvents = 'none'; });
