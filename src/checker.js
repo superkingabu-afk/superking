@@ -21,21 +21,24 @@ const FALLBACK_USERNAMES = [
   'thboiler'
 ];
 
-function getPermanentUsernames() {
-  const accountsFile = path.join(__dirname, '..', 'accounts.txt');
+function normalizeListId(raw) {
+  const clean = String(raw || '').trim().toLowerCase().replace(/^check/, '');
+  if (!clean || clean === '0' || clean === 'default') return '';
+  return clean.replace(/[^a-z0-9_-]/g, '');
+}
+
+function getAccountsForList(listId) {
+  const fileName = listId ? `accounts${listId}.txt` : 'accounts.txt';
+  const accountsFile = path.join(__dirname, '..', fileName);
   if (fs.existsSync(accountsFile)) {
-    const list = fs.readFileSync(accountsFile, 'utf8')
+    return fs.readFileSync(accountsFile, 'utf8')
       .split(/[\r\n,]+/)
       .map(s => s.trim())
       .filter(Boolean);
-    if (list.length > 0) return list;
   }
-  return FALLBACK_USERNAMES;
+  return listId ? [] : FALLBACK_USERNAMES;
 }
 
-const USERNAMES = (process.env.USERS && process.env.USERS.trim().length > 0)
-  ? process.env.USERS.split(',').map(u => u.trim()).filter(Boolean)
-  : getPermanentUsernames();
 const TG_TOKEN   = process.env.TG_TOKEN   || '8794354513:AAHKXWAM9K_xPE6i4z25LLyrinKx9t4v4ho';
 const TG_CHAT_ID = process.env.TG_CHAT_ID || '1548646919';
 
@@ -94,6 +97,7 @@ async function shot(page, name) {
 
 async function login(page) {
   console.log('🔐 Logging in...');
+  const context = page.context();
   let lastErr = null;
 
   for (let loginAttempt = 1; loginAttempt <= 3; loginAttempt++) {
@@ -101,27 +105,54 @@ async function login(page) {
       await page.goto('https://galaxy.mobstudio.ru/web/', { waitUntil: 'domcontentloaded', timeout: 45000 })
         .catch(e => console.log('  (goto warning)', e.message));
       await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
-      await page.locator('.mdc-drawer__content, a.mdc-button').first()
+      await page.locator('.mdc-drawer__content, a.mdc-button:visible').first()
         .waitFor({ state: 'attached', timeout: 15000 }).catch(() => {});
       await sleep(2000);
 
-      const alreadyLoggedIn = (await page.locator('.mdc-drawer__content').count().catch(() => 0)) > 0;
-      if (alreadyLoggedIn) { console.log('✅ Already logged in'); return; }
+      const isLoggedIn = async () => (await page.locator('.mdc-drawer__content').count().catch(() => 0)) > 0;
+      if (await isLoggedIn()) { console.log('✅ Already logged in'); return; }
 
-      // 1. Accept cookie banner (if present)
-      await page.locator('a.mdc-button', { hasText: /^\s*accept\s*$/i }).first()
+      // 1. Accept cookie banner (if present & visible)
+      await page.locator('a.mdc-button:visible', { hasText: /^\s*accept\s*$/i }).first()
         .click({ timeout: 6000 }).catch(() => {});
       await sleep(1500);
 
-      // 2. Click "I have an account" (real click) and wait for the dialog input
+      // 2. Click "I have an account" (real click on visible button) and wait for visible dialog input
       let input = null;
       for (let attempt = 1; attempt <= 3 && !input; attempt++) {
+        if (await isLoggedIn()) { console.log('✅ Already logged in'); return; }
+
         console.log(`  👉 Clicking "I have an account" (attempt ${attempt})...`);
-        await page.locator('a.mdc-button', { hasText: /have an account/i }).first()
-          .click({ timeout: 8000 }).catch(e => console.log('  click warn:', e.message));
-        input = await page.waitForSelector('input', { state: 'visible', timeout: 6000 }).catch(() => null);
+        const haveBtn = page.locator('a.mdc-button:visible', { hasText: /have an account/i }).first();
+        const clicked = await haveBtn.click({ timeout: 8000 }).then(() => true).catch(e => {
+          console.log('  click warn:', e.message);
+          return false;
+        });
+        if (!clicked) {
+          // Fallback: click visible matching button via DOM in case overlay/layout prevented Playwright click
+          await page.evaluate(() => {
+            const btns = Array.from(document.querySelectorAll('a.mdc-button, button'));
+            const target = btns.find(b => /have an account/i.test(b.textContent) && b.offsetParent !== null);
+            if (target) target.click();
+          }).catch(() => {});
+        }
+
+        input = await page.locator('input:visible').first().waitFor({ state: 'visible', timeout: 6000 })
+          .then(() => page.locator('input:visible').first())
+          .catch(() => null);
       }
+
       if (!input) {
+        if (await isLoggedIn()) { console.log('✅ Already logged in'); return; }
+        const diag = await page.evaluate(() => ({
+          url: location.href,
+          buttons: Array.from(document.querySelectorAll('a.mdc-button, button')).map(b => ({
+            text: b.textContent.trim().slice(0, 40),
+            visible: b.offsetParent !== null
+          })),
+          dialogs: Array.from(document.querySelectorAll('.mdc-dialog--open')).map(d => d.textContent.trim().slice(0, 120))
+        })).catch(() => null);
+        console.log('  🔍 Login diag:', JSON.stringify(diag));
         await shot(page, 'screenshot');
         throw new Error('Recovery code input not found');
       }
@@ -141,27 +172,42 @@ async function login(page) {
 
       // 4. Accept
       console.log('  👉 Clicking Accept...');
-      const acceptBtn = page.locator('[data-mdc-dialog-action="accept"]').first();
+      const acceptBtn = page.locator('[data-mdc-dialog-action="accept"]:visible').first();
       await acceptBtn.click({ timeout: 6000 }).catch(async () => {
         await page.evaluate(() => {
-          const b = document.querySelector('[data-mdc-dialog-action="accept"]');
+          const btns = Array.from(document.querySelectorAll('[data-mdc-dialog-action="accept"]'));
+          const b = btns.find(el => el.offsetParent !== null) || btns[0];
           if (b) b.click();
         }).catch(() => {});
       });
 
       // 5. Wait for the logged-in drawer to show up
-      const ok = await page.waitForSelector('.mdc-drawer__content', { timeout: 25000 }).catch(() => null);
+      const ok = await page.waitForSelector('.mdc-drawer__content', { timeout: 35000 }).catch(() => null);
       await sleep(2000);
       await page.evaluate(() => {
         document.querySelectorAll('.mdc-dialog__scrim').forEach(el => { el.style.display = 'none'; el.style.pointerEvents = 'none'; });
         document.querySelectorAll('.mdc-dialog').forEach(el => { el.classList.remove('mdc-dialog--open'); el.style.display = 'none'; });
       }).catch(() => {});
-      if (!ok) { await shot(page, 'screenshot'); throw new Error('Login did not complete (no drawer)'); }
+      if (!ok) {
+        const diag = await page.evaluate(() => ({
+          url: location.href,
+          dialogs: Array.from(document.querySelectorAll('.mdc-dialog--open')).map(d => d.textContent.trim().slice(0, 120)),
+          text: document.body ? document.body.innerText.trim().slice(0, 200) : ''
+        })).catch(() => null);
+        console.log('  🔍 No drawer diag:', JSON.stringify(diag));
+        await shot(page, 'screenshot');
+        throw new Error('Login did not complete (no drawer)');
+      }
       console.log('✅ Login complete');
       return;
     } catch (e) {
       lastErr = e;
       console.log(`  ⚠️ Login attempt ${loginAttempt}/3 failed: ${e.message}`);
+      // Clear partial/broken session state before next retry so landing page resets cleanly
+      await context.clearCookies().catch(() => {});
+      await page.evaluate(() => {
+        try { localStorage.clear(); sessionStorage.clear(); } catch {}
+      }).catch(() => {});
       await sleep(3000);
     }
   }
@@ -468,11 +514,12 @@ async function processUser(page, username) {
 }
 
 // ─── FORMAT MESSAGE ───────────────────────────────────────────
-function formatBatchMessage(batchResults, batchNum, totalBatches, totalAllUsers, elapsed, allResultsSoFar) {
+function formatBatchMessage(batchResults, batchNum, totalBatches, totalAllUsers, elapsed, allResultsSoFar, listLabel = '') {
   const time = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const listTag = listLabel ? ` [${listLabel}]` : '';
   const batchLabel = totalBatches > 1 ? ` (Half ${batchNum}/${totalBatches})` : '';
   const lines = [
-    `🌌 *Galaxy Spectator Results${batchLabel}*`,
+    `🌌 *Galaxy Spectator Results${listTag}${batchLabel}*`,
     `🕐 ${time} (${elapsed}s)`,
     '```',
     'User        Clay Skey FCB  RBB  EBB  Rings',
@@ -534,48 +581,94 @@ function formatBatchMessage(batchResults, batchNum, totalBatches, totalAllUsers,
 }
 
 
-// ─── SCHEDULE CHECK (For hourly cron) ─────────────────────────
-function shouldRunSchedule() {
-  // If run via workflow_dispatch (manual or telegram bot), always run
-  if (process.env.ACTION || process.env.USERS || process.env.HALF === 'true') {
-    return true;
+// ─── JOB / SCHEDULE RESOLUTION (Manual or hourly cron) ────────
+function resolveJobsToRun() {
+  const isManual = !!(process.env.ACTION || process.env.USERS || process.env.LIST || process.env.HALF === 'true');
+  if (isManual) {
+    const listId = normalizeListId(process.env.LIST);
+    const listLabel = listId ? `List ${listId}` : '';
+    const users = (process.env.USERS && process.env.USERS.trim().length > 0)
+      ? process.env.USERS.split(',').map(u => u.trim()).filter(Boolean)
+      : getAccountsForList(listId);
+    return [{ listId, listLabel, users, isManual: true }];
   }
-  const scheduleFile = path.join(__dirname, '..', 'schedule.json');
-  if (!fs.existsSync(scheduleFile)) {
-    console.log('schedule.json not found, proceeding with run.');
-    return true;
-  }
-  try {
-    const config = JSON.parse(fs.readFileSync(scheduleFile, 'utf8'));
-    if (!config.enabled) {
-      console.log('⏸️ Auto-check is OFF in schedule.json. Skipping scheduled run.');
-      return false;
-    }
-    const intervalHours = Number(config.intervalHours) || 6;
-    const lastRun = Number(config.lastRun) || 0;
-    const now = Date.now();
-    const elapsedHours = (now - lastRun) / (1000 * 60 * 60);
 
-    // Give a 15-minute margin for cron drift
-    if (elapsedHours < (intervalHours - 0.25)) {
-      console.log("Auto-check interval not reached yet, skipping.");
-      return false;
-    }
+  const rootDir = path.join(__dirname, '..');
+  const scheduleFiles = fs.readdirSync(rootDir)
+    .filter(f => /^schedule([a-z0-9_-]*)\.json$/i.test(f))
+    .sort((a, b) => {
+      const idA = a.match(/^schedule([a-z0-9_-]*)\.json$/i)[1];
+      const idB = b.match(/^schedule([a-z0-9_-]*)\.json$/i)[1];
+      if (!idA) return -1;
+      if (!idB) return 1;
+      return idA.localeCompare(idB, undefined, { numeric: true });
+    });
 
-    // Update lastRun timestamp in schedule.json and commit back
-    config.lastRun = now;
-    fs.writeFileSync(scheduleFile, JSON.stringify(config, null, 2) + '\n', 'utf8');
-    console.log("Auto-check interval reached. Starting check!");
-    return true;
-  } catch (err) {
-    console.error('Error reading schedule.json:', err.message);
-    return true;
+  if (scheduleFiles.length === 0) {
+    console.log('schedule.json not found, proceeding with default list.');
+    return [{ listId: '', listLabel: '', users: getAccountsForList(''), isManual: false }];
   }
+
+  const now = Date.now();
+  const dueJobs = [];
+
+  for (const fileName of scheduleFiles) {
+    const match = fileName.match(/^schedule([a-z0-9_-]*)\.json$/i);
+    const listId = normalizeListId(match[1]);
+    const listLabel = listId ? `List ${listId}` : '';
+    const scheduleFile = path.join(rootDir, fileName);
+
+    try {
+      const config = JSON.parse(fs.readFileSync(scheduleFile, 'utf8'));
+      if (!config.enabled) {
+        console.log(`⏸️ Auto-check is OFF in ${fileName}. Skipping.`);
+        continue;
+      }
+      const intervalHours = Number(config.intervalHours) || 6;
+      const lastRun = Number(config.lastRun) || 0;
+      const elapsedHours = (now - lastRun) / (1000 * 60 * 60);
+
+      // Give a 15-minute margin for cron drift
+      if (elapsedHours < (intervalHours - 0.25)) {
+        console.log(`⏳ ${fileName}: interval not reached yet (${elapsedHours.toFixed(2)}h / ${intervalHours}h), skipping.`);
+        continue;
+      }
+
+      config.lastRun = now;
+      fs.writeFileSync(scheduleFile, JSON.stringify(config, null, 2) + '\n', 'utf8');
+      console.log(`⏰ ${fileName}: interval reached. Queuing ${listLabel || 'default list'}!`);
+
+      const users = getAccountsForList(listId);
+      if (users.length === 0) {
+        console.log(`⚠️ ${listLabel || 'Default list'} has no accounts, skipping check.`);
+        continue;
+      }
+      dueJobs.push({ listId, listLabel, users, isManual: false });
+    } catch (err) {
+      console.error(`Error reading ${fileName}:`, err.message);
+    }
+  }
+
+  return dueJobs;
 }
 
 // ─── MAIN ─────────────────────────────────────────────────────
 async function main() {
-  if (!shouldRunSchedule()) return;
+  const jobs = resolveJobsToRun();
+  if (jobs.length === 0) return;
+
+  for (const job of jobs) {
+    if (job.isManual && job.users.length === 0) {
+      const tag = job.listLabel || 'Default list';
+      const cmdHint = job.listId ? `check${job.listId}` : '';
+      const msg = cmdHint
+        ? `⚠️ *${tag}* is empty. Add accounts first with \`/add username ${cmdHint}\`.`
+        : `⚠️ *${tag}* is empty. Add accounts first with \`/add username\`.`;
+      console.log(msg);
+      await sendTelegram(msg);
+      return;
+    }
+  }
 
   console.log('🚀 Galaxy Spectator starting...');
   const isHalfMode = (process.env.ACTION === 'Run Half Batch Check') || (process.env.HALF === 'true');
@@ -592,53 +685,59 @@ async function main() {
   });
 
   const page = await context.newPage();
-  const allResults = [];
 
   try {
     await login(page);
 
-    // Prepare batches
-    let batches = [];
-    if (isHalfMode && USERNAMES.length > 1) {
-      const mid = Math.ceil(USERNAMES.length / 2);
-      batches.push(USERNAMES.slice(0, mid));
-      batches.push(USERNAMES.slice(mid));
-    } else {
-      batches.push(USERNAMES);
-    }
+    for (const job of jobs) {
+      const usernames = job.users;
+      const allResults = [];
+      console.log(`\n📋 Checking ${job.listLabel || 'Default List'} (${usernames.length} users)...`);
 
-    for (let bIndex = 0; bIndex < batches.length; bIndex++) {
-      const currentBatch = batches[bIndex];
-      const batchStartTime = Date.now();
-      const batchResults = [];
-
-      console.log(`\n▶️ Starting Batch ${bIndex + 1}/${batches.length} (${currentBatch.length} users)...`);
-
-      for (const username of currentBatch) {
-        try {
-          const data = await processUser(page, username);
-          batchResults.push(data);
-          allResults.push(data);
-        } catch(err) {
-          console.error(`Error on ${username}:`, err.message);
-          const fallback = { user: username, Clay: 0, Skey: 0, FCB: 0, RBB: 0, EBB: 0, Rings: 0 };
-          batchResults.push(fallback);
-          allResults.push(fallback);
-        }
+      // Prepare batches
+      let batches = [];
+      if (isHalfMode && usernames.length > 1) {
+        const mid = Math.ceil(usernames.length / 2);
+        batches.push(usernames.slice(0, mid));
+        batches.push(usernames.slice(mid));
+      } else {
+        batches.push(usernames);
       }
 
-      const elapsed = Math.round((Date.now() - batchStartTime) / 1000);
-      const msg = formatBatchMessage(batchResults, bIndex + 1, batches.length, USERNAMES.length, elapsed, allResults);
-      await sendTelegram(msg);
+      for (let bIndex = 0; bIndex < batches.length; bIndex++) {
+        const currentBatch = batches[bIndex];
+        const batchStartTime = Date.now();
+        const batchResults = [];
 
-      if (bIndex < batches.length - 1) {
-        console.log(`⏸️ Batch ${bIndex + 1} sent to Telegram. Pausing 3s before starting next batch...`);
-        await sleep(3000);
+        console.log(`\n▶️ Starting Batch ${bIndex + 1}/${batches.length} (${currentBatch.length} users)...`);
+
+        for (const username of currentBatch) {
+          try {
+            const data = await processUser(page, username);
+            batchResults.push(data);
+            allResults.push(data);
+          } catch(err) {
+            console.error(`Error on ${username}:`, err.message);
+            const fallback = { user: username, Clay: 0, Skey: 0, FCB: 0, RBB: 0, EBB: 0, Rings: 0 };
+            batchResults.push(fallback);
+            allResults.push(fallback);
+          }
+        }
+
+        const elapsed = Math.round((Date.now() - batchStartTime) / 1000);
+        const msg = formatBatchMessage(batchResults, bIndex + 1, batches.length, usernames.length, elapsed, allResults, job.listLabel);
+        await sendTelegram(msg);
+
+        if (bIndex < batches.length - 1) {
+          console.log(`⏸️ Batch ${bIndex + 1} sent to Telegram. Pausing 3s before starting next batch...`);
+          await sleep(3000);
+        }
       }
     }
 
   } catch(err) {
     console.error('Fatal error:', err);
+    process.exitCode = 1;
     await sendTelegram(`❌ Galaxy Spectator failed: ${err.message}`);
   } finally {
     await browser.close();
