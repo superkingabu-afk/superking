@@ -69,6 +69,18 @@ async function sendTelegram(text) {
         console.log(`✅ Sent to Telegram (attempt ${attempt})`);
         return true;
       }
+      if (res.status === 400) {
+        const plainRes = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: TG_CHAT_ID, text }),
+        });
+        const plainJson = await plainRes.json().catch(() => ({}));
+        if (plainRes.ok && plainJson.ok) {
+          console.log(`✅ Sent to Telegram (plain fallback, attempt ${attempt})`);
+          return true;
+        }
+      }
       console.error(`Telegram attempt ${attempt} failed (${res.status}):`, json.description || 'Bad Gateway/Error');
     } catch (e) {
       console.error(`Telegram attempt ${attempt} network error:`, e.message);
@@ -353,12 +365,20 @@ async function clickCard(page, username) {
         try {
           const found = await frame.evaluate((uname) => {
             const cards = Array.from(document.querySelectorAll('.user_list__item__inner, .user_list_item_web'));
+            const upper = uname.toUpperCase();
+            const esc = uname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             let card = cards.find(el => {
-              const txt = el.textContent.trim().toUpperCase();
-              return txt.startsWith(uname.toUpperCase()) || new RegExp('\\b' + uname + '\\b', 'i').test(txt);
+              const firstLine = el.textContent.trim().split(/[\r\n]+/)[0].trim().toUpperCase();
+              return firstLine === upper;
             });
             if (!card) {
-              card = cards.find(el => el.textContent.toUpperCase().includes(uname.toUpperCase()));
+              card = cards.find(el => {
+                const txt = el.textContent.trim().toUpperCase();
+                return txt.startsWith(upper) || new RegExp('(?:^|\\s)' + esc + '(?:$|\\s)', 'i').test(txt);
+              });
+            }
+            if (!card) {
+              card = cards.find(el => el.textContent.toUpperCase().includes(upper));
             }
             if (card) {
               ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(evt => {
