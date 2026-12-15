@@ -22,11 +22,20 @@ async function sendTelegram(text) {
   if (!TG_TOKEN || !TG_CHAT_ID) return;
   try {
     const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
-    await fetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: TG_CHAT_ID, text, parse_mode: 'Markdown' })
     });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.ok) {
+      // Fallback to plain text if special characters (like backticks/underscores) break Markdown
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: TG_CHAT_ID, text })
+      });
+    }
   } catch (e) {
     console.error('Failed to send telegram notification:', e.message);
   }
