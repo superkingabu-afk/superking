@@ -65,7 +65,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add accounts*.txt
-          git diff --staged --quiet || (git commit -m "Update accounts list (${{ github.event.inputs.list || 'default' }}): ${{ github.event.inputs.users }}" && git push)
+          git diff --staged --quiet || (git commit -m "Update accounts list (${LIST:-default}): $USERS_INPUT" && git push)
 
       - name: Install Playwright browser
         if: ${{ github.event_name == 'schedule' || github.event.inputs.action == 'Run Spectator Check' || github.event.inputs.action == 'Run Half Batch Check' || github.event.inputs.action == '' }}
